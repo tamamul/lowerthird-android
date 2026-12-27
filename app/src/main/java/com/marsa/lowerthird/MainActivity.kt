@@ -34,6 +34,8 @@ class MainActivity : Activity() {
         home()
     }
 
+    val service = Intent(this, ServerService::class.java)
+if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { onBack?.invoke() ?: finish() }
 
@@ -152,7 +154,16 @@ class MainActivity : Activity() {
         box.addView(Button(this).apply { text = s; isAllCaps = false; setOnClickListener { action() } })
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     private fun store() = prefs.edit().putString("layers", layers.toString()).apply()
-    private fun commit() { store(); request("PUT", layers.toString()) { toast("Terkirim") } }
+    private fun commit() {
+    for (i in 0 until layers.length()) {
+        val l = layers.getJSONObject(i)
+        if (!l.getBoolean("show")) l.remove("since")
+        else if (!l.has("since")) l.put("since", System.currentTimeMillis()) // awal hitungan timer
+    }
+    store()
+    LocalServer.publish(layers.toString())
+    if (!prefs.getString("key", "").isNullOrEmpty()) request("PUT", layers.toString()) { toast("Terkirim ke server") }
+}
 
     private fun request(method: String, body: String?, ok: (String) -> Unit) {
         val base = prefs.getString("url", "https://lowerthird.marsa9.com")
