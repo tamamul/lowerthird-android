@@ -10,6 +10,9 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import android.content.Intent
+import android.os.Build
+import java.net.NetworkInterface
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
