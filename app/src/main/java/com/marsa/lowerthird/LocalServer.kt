@@ -11,19 +11,22 @@ import kotlin.concurrent.thread
 object LocalServer {
     private var server: ServerSocket? = null
     @Volatile private var state = 0L to "[]"
+    @Volatile var status = "mati"
 
     fun publish(layers: String) { state = System.currentTimeMillis() to layers }
 
-    fun start(page: ByteArray) {
-        if (server != null) return
+    fun start(port: Int, page: ByteArray) {
+        if (server?.localPort == port) return
+        stop()
         try {
-            val s = ServerSocket(8080)
+            val s = ServerSocket(port)
             server = s
+            status = "aktif di port $port"
             thread { while (!s.isClosed) try { val c = s.accept(); thread { handle(c, page) } } catch (e: Exception) {} }
-        } catch (e: Exception) { e.printStackTrace() }
+        } catch (e: Exception) { status = "GAGAL di port $port (${e.message})" }
     }
 
-    fun stop() { server?.close(); server = null }
+    fun stop() { server?.close(); server = null; status = "mati" }
 
     private fun handle(socket: Socket, page: ByteArray) {
         try {
@@ -53,7 +56,6 @@ object LocalServer {
     }
 }
 
-// Service agar server tetap hidup saat layar mati
 class ServerService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
@@ -61,7 +63,6 @@ class ServerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (wake != null) return START_STICKY
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel("srv", "Server", NotificationManager.IMPORTANCE_LOW))
@@ -69,12 +70,16 @@ class ServerService : Service() {
         } else Notification.Builder(this)
         startForeground(1, builder.setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Server overlay aktif").build())
-        LocalServer.publish(getSharedPreferences("app", MODE_PRIVATE).getString("layers", "[]")!!)
-        LocalServer.start(assets.open("index.html").readBytes())
-        wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lt:server").apply { acquire() }
-        wifi = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lt:wifi").apply { acquire() }
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        LocalServer.publish(prefs.getString("layers", "[]")!!)
+        LocalServer.start(prefs.getInt("port", 8080), runCatching { assets.open("index.html").readBytes() }
+            .getOrElse { "index.html belum ada di assets".toByteArray() })
+        if (wake == null) {
+            wake = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lt:server").apply { acquire() }
+            wifi = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lt:wifi").apply { acquire() }
+        }
         return START_STICKY
     }
 
