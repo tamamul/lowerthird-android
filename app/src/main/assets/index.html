@@ -1,0 +1,57 @@
+<!doctype html><meta charset="utf-8"><title>Overlay</title>
+<style>
+html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:transparent;font-family:"Segoe UI",Roboto,sans-serif}
+.l{position:fixed;opacity:0;transform:translateY(2vh);transition:opacity .5s,transform .5s;pointer-events:none}
+.l.on{opacity:1;transform:none}
+.box{padding:.4em 1em;white-space:pre-wrap}
+.sub{display:inline-block;background:#fff;color:#14211c;font-size:.6em;padding:.3em 1.6em}
+iframe{border:0;display:block}
+</style>
+<script>
+const items=new Map();let v='',skew=0;
+const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text)e.textContent=text;return e};
+function build(d){
+  const e=el('div','l'),s=e.style,[y,x]=d.pos,o={d,e};
+  s.fontSize=d.size/19.2+'vw';s.color=d.fg;
+  if(x==='c'){s.left=50+d.x+'vw';s.translate='-50% 0'}else s[x==='l'?'left':'right']=d.x+'vw';
+  if(y==='m'){s.top=50+d.y+'vh';s.translate=(x==='c'?'-50%':'0')+' -50%'}else s[y==='t'?'top':'bottom']=d.y+'vh';
+  if(d.type==='html'){const f=el('iframe','');f.sandbox='allow-scripts';f.style.width=d.w+'vw';f.style.height=d.h+'vh';o.start=()=>f.srcdoc=d.code;e.append(f)}
+  else if(d.type==='ticker'){
+    s.left=s.right='0';s.translate=y==='m'?'0 -50%':'none';s.background=d.bg;s.overflow='hidden';s.whiteSpace='nowrap';s.lineHeight=2;
+    const run=el('span','',d.text);run.style.display='inline-block';e.append(run);
+    o.start=()=>{o.a&&o.a.cancel();const w=run.offsetWidth;o.a=run.animate([{transform:`translateX(${innerWidth}px)`},{transform:`translateX(${-w}px)`}],{duration:(innerWidth+w)/(d.speed*innerWidth/1920)*1000,iterations:Infinity})};
+  }else{
+    const main=el('div','box',d.text);main.style.background=d.bg;e.append(main);
+    if(d.type==='lt'){main.style.fontWeight=700;if(d.title)e.append(el('div','sub',d.title))}
+    if(d.type==='clock')o.tick=()=>main.textContent=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});
+  }
+  document.body.append(e);return o;
+}
+function apply(list){
+  const keep=new Set();
+  for(const d of list){
+    keep.add(d.id);
+    const {show,since,dur,every,name,...look}=d,sig=JSON.stringify(look);
+    let o=items.get(d.id);
+    if(!o||o.sig!==sig){o&&o.e.remove();o=build(d);o.sig=sig;items.set(d.id,o)}
+    o.d=d;
+  }
+  for(const [id,o] of items)if(!keep.has(id)){o.e.remove();items.delete(id)}
+}
+function timer(){
+  for(const o of items.values()){
+    const {show,since,dur,every}=o.d,t=(Date.now()+skew-since)/1000;
+    const on=show&&(!dur||(every?t%(dur+every)<dur:t<dur));
+    if(on&&!o.on&&o.start)o.start();
+    o.on=on;o.e.classList.toggle('on',on);o.tick&&o.tick();
+  }
+}
+async function poll(){
+  try{
+    const r=await fetch('/state?v='+v,{cache:'no-store'});
+    if(r.status===200){const j=await r.json();v=j.v;skew=j.now-Date.now();apply(j.layers)}
+  }catch{}
+  setTimeout(poll,1000);
+}
+poll();setInterval(timer,200);
+</script>
