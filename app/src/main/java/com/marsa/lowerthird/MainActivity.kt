@@ -9,104 +9,162 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.concurrent.thread
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val net = Executors.newSingleThreadExecutor()
     private lateinit var box: LinearLayout
+    private var layers = JSONArray()
+    private var onBack: (() -> Unit)? = null
+
+    private val types = listOf("lt" to "Lower third", "ticker" to "Ticker", "text" to "Teks", "clock" to "Jam", "html" to "HTML / skrip")
+    private val positions = listOf("tl" to "Kiri atas", "tc" to "Tengah atas", "tr" to "Kanan atas",
+        "ml" to "Kiri tengah", "mc" to "Tengah", "mr" to "Kanan tengah",
+        "bl" to "Kiri bawah", "bc" to "Tengah bawah", "br" to "Kanan bawah")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        layers = JSONArray(prefs.getString("layers", "[]"))
         box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 64) }
         setContentView(ScrollView(this).apply { addView(box) })
+        home()
+    }
 
-        head("Server")
-        val url = field("Alamat server", "url", "https://lowerthird.marsa9.com")
-        val key = field("Kunci", "key")
-        key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { onBack?.invoke() ?: finish() }
 
-        head("Lower third")
-        val name = field("Nama", "name")
-        val title = field("Jabatan / keterangan", "title")
-        val color = field("Warna (hex)", "color", "#0a7d4f")
-        fun lt(show: Boolean) = send("lt", JSONObject().put("show", show).put("name", name.text.toString())
-            .put("title", title.text.toString()).put("color", color.text.toString()))
-        button("Tampilkan lower third") { lt(true) }
-        button("Sembunyikan lower third") { lt(false) }
-        button("Simpan ke daftar") {
-            val list = presets().put(JSONObject().put("n", name.text.toString()).put("t", title.text.toString()))
-            prefs.edit().putString("presets", list.toString()).apply()
-            toast("Tersimpan")
+    private fun home() {
+        onBack = null
+        box.removeAllViews()
+        button("Tambah tampilan") {
+            AlertDialog.Builder(this).setItems(types.map { it.second }.toTypedArray()) { _, i -> edit(-1, fresh(types[i].first)) }.show()
         }
-        button("Pilih dari daftar") { pick("Pilih nama") { i ->
-            val p = presets().getJSONObject(i); name.setText(p.getString("n")); title.setText(p.getString("t"))
-        } }
-        button("Hapus dari daftar") { pick("Hapus nama") { i ->
-            val list = presets(); list.remove(i); prefs.edit().putString("presets", list.toString()).apply()
-        } }
-
-        head("Ticker")
-        val text = field("Teks berjalan", "ticker")
-        val speed = field("Kecepatan (piksel per detik)", "speed", "100")
-        speed.inputType = InputType.TYPE_CLASS_NUMBER
-        fun tk(show: Boolean) = send("tk", JSONObject().put("show", show).put("text", text.text.toString())
-            .put("speed", speed.text.toString().toIntOrNull()?.coerceIn(20, 1000) ?: 100))
-        button("Tampilkan ticker") { tk(true) }
-        button("Sembunyikan ticker") { tk(false) }
-
-        head("HTML sendiri")
-        val code = field("Kode HTML", "code", "<h1 style=\"color:white\">Selamat datang</h1>")
-        code.setSingleLine(false); code.minLines = 6
-        fun html(show: Boolean) = send("html", JSONObject().put("show", show).put("code", code.text.toString()))
-        button("Tampilkan HTML") { html(true) }
-        button("Sembunyikan HTML") { html(false) }
+        for (i in 0 until layers.length()) {
+            val l = layers.getJSONObject(i)
+            box.addView(Switch(this).apply {
+                text = l.getString("name"); textSize = 18f; setPadding(0, 32, 0, 8)
+                isChecked = l.getBoolean("show")
+                setOnCheckedChangeListener { _, on -> l.put("show", on); commit() }
+            })
+            button("Ubah ${l.getString("name")}") { edit(i, JSONObject(l.toString())) }
+        }
+        button("Sembunyikan semua") {
+            for (i in 0 until layers.length()) layers.getJSONObject(i).put("show", false)
+            commit(); home()
+        }
+        button("Kirim ulang ke OBS") { commit() }
+        button("Ambil dari server") {
+            AlertDialog.Builder(this).setMessage("Ganti daftar di HP dengan data server?")
+                .setPositiveButton("Ambil") { _, _ -> request("GET", null) { layers = JSONArray(it); store(); home() } }
+                .setNegativeButton("Batal", null).show()
+        }
+        button("Pengaturan server") { settings() }
     }
 
-    private fun head(s: String) = box.addView(TextView(this).apply { text = s; textSize = 20f; setPadding(0, 40, 0, 8) })
+    private fun fresh(type: String) = JSONObject()
+        .put("id", System.currentTimeMillis().toString()).put("type", type)
+        .put("name", types.first { it.first == type }.second).put("show", false)
+        .put("pos", if (type == "clock") "tr" else "bl").put("x", 4).put("y", if (type == "ticker") 0 else 8)
+        .put("text", "").put("title", "").put("bg", "#0a7d4f").put("fg", "#ffffff").put("size", 48)
+        .put("speed", 120).put("w", 40).put("h", 30).put("code", "").put("dur", 0).put("every", 0)
 
-    private fun field(label: String, pref: String, def: String = ""): EditText {
-        val e = EditText(this).apply { hint = label; setSingleLine(true); setText(prefs.getString(pref, def)); tag = pref }
-        box.addView(TextView(this).apply { text = label })
-        box.addView(e)
-        return e
+    private fun edit(index: Int, l: JSONObject) {
+        onBack = { home() }
+        box.removeAllViews()
+        val type = l.getString("type")
+        val readers = mutableListOf<() -> Unit>()
+        fun input(label: String, k: String, number: Boolean = false, lines: Int = 1) {
+            val e = EditText(this).apply {
+                setText(l.optString(k))
+                if (number) inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                else if (lines > 1) { minLines = lines } else setSingleLine(true)
+            }
+            label(label); box.addView(e)
+            readers.add { if (number) l.put(k, e.text.toString().toIntOrNull() ?: 0) else l.put(k, e.text.toString()) }
+        }
+        input("Nama di daftar", "name")
+        if (type == "lt" || type == "ticker" || type == "text") input("Teks", "text")
+        if (type == "lt") input("Jabatan / keterangan", "title")
+        if (type == "html") {
+            input("Kode HTML + JavaScript", "code", lines = 8)
+            input("Lebar (% layar)", "w", true); input("Tinggi (% layar)", "h", true)
+        } else {
+            input("Warna latar (hex)", "bg"); input("Warna huruf (hex)", "fg"); input("Ukuran huruf", "size", true)
+        }
+        if (type == "ticker") input("Kecepatan", "speed", true)
+        label("Posisi")
+        val spin = Spinner(this)
+        spin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, positions.map { it.second })
+        spin.setSelection(positions.indexOfFirst { it.first == l.getString("pos") }.coerceAtLeast(0))
+        box.addView(spin)
+        readers.add { l.put("pos", positions[spin.selectedItemPosition].first) }
+        input("Jarak samping (%)", "x", true); input("Jarak atas/bawah (%)", "y", true)
+        input("Lama tampil, detik (0 = terus)", "dur", true)
+        input("Muncul lagi setelah, detik (0 = sekali saja)", "every", true)
+
+        fun done(show: Boolean?) {
+            readers.forEach { it() }
+            if (show != null) l.put("show", show)
+            if (index < 0) layers.put(l) else layers.put(index, l)
+            commit(); home()
+        }
+        button("Simpan") { done(null) }
+        button("Simpan dan tampilkan") { done(true) }
+        if (index >= 0) {
+            button("Duplikat") {
+                readers.forEach { it() }
+                layers.put(JSONObject(l.toString()).put("id", System.currentTimeMillis().toString())
+                    .put("name", l.getString("name") + " (salinan)").put("show", false))
+                commit(); home()
+            }
+            button("Hapus") {
+                AlertDialog.Builder(this).setMessage("Hapus tampilan ini?")
+                    .setPositiveButton("Hapus") { _, _ -> layers.remove(index); commit(); home() }
+                    .setNegativeButton("Batal", null).show()
+            }
+        }
     }
 
-    private fun button(label: String, action: () -> Unit) =
-        box.addView(Button(this).apply { text = label; isAllCaps = false; setOnClickListener { action() } })
-
-    private fun save() {
-        val edit = prefs.edit()
-        for (i in 0 until box.childCount) (box.getChildAt(i) as? EditText)?.let { edit.putString(it.tag as String, it.text.toString()) }
-        edit.apply()
+    private fun settings() {
+        onBack = { home() }
+        box.removeAllViews()
+        label("Alamat server")
+        val url = EditText(this).apply { setSingleLine(true); setText(prefs.getString("url", "https://lowerthird.marsa9.com")) }
+        box.addView(url)
+        label("Kunci")
+        val key = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.getString("key", ""))
+        }
+        box.addView(key)
+        button("Simpan") {
+            prefs.edit().putString("url", url.text.toString().trim().trimEnd('/')).putString("key", key.text.toString()).apply()
+            home()
+        }
     }
 
-    override fun onPause() { super.onPause(); save() }
-
-    private fun presets() = JSONArray(prefs.getString("presets", "[]"))
-
-    private fun pick(title: String, action: (Int) -> Unit) {
-        val list = presets()
-        if (list.length() == 0) return toast("Daftar masih kosong")
-        val names = Array(list.length()) { list.getJSONObject(it).let { p -> "${p.getString("n")} - ${p.getString("t")}" } }
-        AlertDialog.Builder(this).setTitle(title).setItems(names) { _, i -> action(i) }.show()
-    }
-
+    private fun label(s: String) = box.addView(TextView(this).apply { text = s; setPadding(0, 24, 0, 0) })
+    private fun button(s: String, action: () -> Unit) =
+        box.addView(Button(this).apply { text = s; isAllCaps = false; setOnClickListener { action() } })
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun store() = prefs.edit().putString("layers", layers.toString()).apply()
+    private fun commit() { store(); request("PUT", layers.toString()) { toast("Terkirim") } }
 
-    private fun send(part: String, value: JSONObject) {
-        save()
-        val base = prefs.getString("url", "")!!.trim().trimEnd('/')
-        val key = prefs.getString("key", "")!!
-        thread {
-            val msg = try {
-                val c = URL("$base/api/state").openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.connectTimeout = 8000; c.readTimeout = 8000; c.doOutput = true
+    private fun request(method: String, body: String?, ok: (String) -> Unit) {
+        val base = prefs.getString("url", "https://lowerthird.marsa9.com")
+        val key = prefs.getString("key", "")
+        net.execute {
+            try {
+                val c = URL("$base/api/layers").openConnection() as HttpURLConnection
+                c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = 8000
                 c.setRequestProperty("X-Key", key)
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(JSONObject().put(part, value).toString().toByteArray()) }
-                when (c.responseCode) { 200 -> "Terkirim"; 401 -> "Kunci salah"; else -> "Server menolak: ${c.responseCode}" }
-            } catch (e: Exception) { "Gagal terhubung: ${e.message}" }
-            runOnUiThread { toast(msg) }
+                if (body != null) { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray()) } }
+                val code = c.responseCode
+                if (code != 200) throw Exception(if (code == 401) "kunci salah" else "server menjawab $code")
+                val reply = c.inputStream.bufferedReader().readText()
+                runOnUiThread { ok(reply) }
+            } catch (e: Exception) { runOnUiThread { toast("Gagal: ${e.message}") } }
         }
     }
 }
